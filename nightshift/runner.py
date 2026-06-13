@@ -19,8 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import DATA_DIR, find_claude_cmd, load_config
-from .jobs import (Job, archive_job, clear_running, load_jobs, set_running,
-                   short_dir)
+from .jobs import (Job, archive_job, clear_running, load_jobs, save_job,
+                   set_running, short_dir)
 from .notify import notify
 from .quota import UsageSnapshot, fetch_usage
 
@@ -113,11 +113,12 @@ def _can_start(usage: UsageSnapshot | None, stop_util: float, when: str) -> bool
         return True
     w = usage.five_hour
     if not w.active:
-        return True  # idle window: first message starts a fresh one
+        return True  # no active window: first message starts a fresh one
     if when == "now":
         return (w.utilization or 0) < stop_util
-    # when == "reset": only start on a comfortably fresh window
-    return (w.utilization or 0) < stop_util
+    # when == "reset": an active window means wait for it to expire first.
+    # The goal is a fully-fresh 5h window, not just leftover quota.
+    return False
 
 
 def _wait_for_reset(poll_sec: float) -> None:
@@ -246,6 +247,13 @@ def _next_batch(jobs: list[Job], merge: bool) -> list[Job]:
             if not j.session_id and Path(j.cwd).resolve() == head_cwd]
 
 
+def _err_tail(output: str, n: int = 240) -> str:
+    """Last-N-chars summary of a run's combined output, with line collapses,
+    for storing on the Job so the panel can show *why* a retry is pending."""
+    stripped = "\n".join(ln for ln in output.splitlines() if ln.strip())
+    return stripped[-n:]
+
+
 def run_queue(when: str = "", once: bool = False) -> int:
     """Drain the queue. Returns number of successfully completed jobs."""
     cfg = load_config()
@@ -254,12 +262,15 @@ def run_queue(when: str = "", once: bool = False) -> int:
     stop_util = rcfg["stop_utilization"]
     poll_sec = rcfg["poll_interval_sec"]
     merge = rcfg.get("merge_same_cwd", True)
+    max_retries = max(0, int(rcfg.get("max_retries", 2)))
+    retry_backoff = max(0, int(rcfg.get("retry_backoff_sec", 30)))
 
     jobs = load_jobs()
     if not jobs:
         _log("queue is empty - nothing to do.")
         return 0
-    _log(f"runner started: {len(jobs)} job(s), start_when={when}")
+    _log(f"runner started: {len(jobs)} job(s), start_when={when}, "
+         f"max_retries={max_retries}")
 
     completed = 0
     while True:
@@ -282,8 +293,10 @@ def run_queue(when: str = "", once: bool = False) -> int:
             run_job = head
             label = head.prompt[:70]
 
+        attempt_label = (f"（第 {head.attempt + 1} 次）"
+                         if head.attempt else "")
         set_running(run_job)
-        notify(f"🟢 开始: {label}（{short_dir(head.cwd)}）")
+        notify(f"🟢 开始{attempt_label}: {label}（{short_dir(head.cwd)}）")
         start = time.time()
         success, hit_limit, output = _execute(run_job, cfg)
         mins = (time.time() - start) / 60
@@ -294,15 +307,43 @@ def run_queue(when: str = "", once: bool = False) -> int:
             _wait_for_reset(poll_sec)
             continue  # same job(s) retried next iteration
 
-        for job in batch:
-            archive_job(job, success, output)
         if success:
+            for job in batch:
+                archive_job(job, True, output)
             completed += len(batch)
-            _log(f"job {head.id}: done ({len(batch)} task(s), {mins:.0f}m).")
+            _log(f"job {head.id}: done ({len(batch)} task(s), {mins:.0f}m, "
+                 f"attempt {head.attempt + 1}).")
             notify(f"✅ 完成 · {mins:.0f}分钟: {label[:60]}")
-        else:
-            _log(f"job {head.id}: FAILED (see failed/{head.id}.log)")
-            notify(f"❌ 失败: {label[:60]}（看 failed/ 日志）")
+            if once:
+                break
+            continue
+
+        # Non-limit failure: maybe auto-retry, otherwise archive.
+        retry_batch: list[Job] = []
+        archive_batch: list[Job] = []
+        err = _err_tail(output)
+        for job in batch:
+            if job.attempt < max_retries:
+                job.attempt += 1
+                job.last_error = err
+                save_job(job)  # stays in QUEUE_DIR for the next iteration
+                retry_batch.append(job)
+            else:
+                archive_batch.append(job)
+        for job in archive_batch:
+            archive_job(job, False, output)
+
+        if retry_batch:
+            n = retry_batch[0].attempt
+            _log(f"job {head.id}: FAILED (attempt {n}/{max_retries + 1}); "
+                 f"{len(retry_batch)} re-queued, sleeping {retry_backoff}s")
+            notify(f"⚠ 失败，自动重试 {n}/{max_retries}: {label[:50]}")
+            if retry_backoff:
+                time.sleep(retry_backoff)
+        if archive_batch:
+            _log(f"job {head.id}: GAVE UP after {max_retries + 1} attempts "
+                 f"(see failed/{head.id}.log)")
+            notify(f"❌ 失败: {label[:60]}（重试 {max_retries} 次后放弃）")
 
         if once:
             break

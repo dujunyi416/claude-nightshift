@@ -17,18 +17,22 @@ fall back to a snapshot file written by our optional statusline hook.
 from __future__ import annotations
 
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from .config import DATA_DIR, load_config
+from .config import DATA_DIR, find_claude_cmd, load_config
 from .credentials import load_creds
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 CACHE_PATH = DATA_DIR / "usage_cache.json"
 SNAPSHOT_PATH = DATA_DIR / "usage_snapshot.json"  # written by statusline hook
+
+# When the usage API returns 429 we back off until this timestamp (5 minutes).
+_api_backoff_until: float = 0.0
 
 
 @dataclass
@@ -63,8 +67,9 @@ class UsageSnapshot:
     five_hour: Window
     seven_day: Window
     fetched_at: datetime
-    source: str = "api"  # api | cache | statusline
+    source: str = "api"  # api | cache | cache(stale) | statusline
     raw: dict = field(default_factory=dict)
+    stale_reason: str = ""  # non-empty when source is cache(stale)
 
 
 def _parse_window(block: dict | None) -> Window:
@@ -125,6 +130,40 @@ def _read_statusline_snapshot(max_age_sec: float = 600) -> UsageSnapshot | None:
     return None
 
 
+def _refresh_token_bg() -> None:
+    """Run `claude --version` in a daemon thread so the CLI renews the OAuth
+    token written to ~/.claude/.credentials.json.  Fire-and-forget: failures
+    are silently swallowed; the next scheduled fetch_usage() call will use
+    the new token once the subprocess completes."""
+    def _run() -> None:
+        try:
+            import subprocess
+            claude = find_claude_cmd(load_config())
+            subprocess.run([claude, "--version"], capture_output=True, timeout=30)
+        except Exception:
+            pass
+    threading.Thread(target=_run, daemon=True,
+                     name="nightshift-token-refresh").start()
+
+
+def _refresh_token_sync(timeout: float = 20.0) -> bool:
+    """Run `claude --version` synchronously so the CLI rotates the OAuth
+    token *before* the caller hits the API. Used on user-initiated refreshes
+    (force=True) where blowing the API with an already-expired token gets us
+    nothing but a 401 — and on repeat clicks, a 429.
+
+    Returns True if the subprocess exited cleanly. Callers should re-read
+    load_creds() and check `expired` to know whether the rotation worked."""
+    try:
+        import subprocess
+        claude = find_claude_cmd(load_config())
+        r = subprocess.run([claude, "--version"],
+                           capture_output=True, timeout=timeout)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 def _explain_fetch_error(e: Exception) -> str:
     """Translate a fetch failure into a short Chinese reason for the UI."""
     if isinstance(e, urllib.error.HTTPError):
@@ -147,6 +186,7 @@ def fetch_usage(force: bool = False, ttl: float | None = None) -> UsageSnapshot:
     When force=False we degrade gracefully through stale cache and the
     statusline snapshot before raising.
     """
+    global _api_backoff_until
     cfg = load_config()
     ttl = ttl if ttl is not None else cfg["quota"]["cache_ttl_sec"]
 
@@ -155,7 +195,53 @@ def fetch_usage(force: bool = False, ttl: float | None = None) -> UsageSnapshot:
         if cached:
             return cached
 
+    def _stale_with_reason(reason: str) -> UsageSnapshot | None:
+        snap = _read_cache(ttl=86400)
+        if snap:
+            snap.source = "cache(stale)"
+            snap.stale_reason = reason
+            return snap
+        snap = _read_statusline_snapshot(max_age_sec=86400)
+        if snap:
+            snap.stale_reason = reason
+            return snap
+        return None
+
+    # Honor the 429 back-off in both modes. Without this, a user spamming
+    # "立即刷新" with force=True hammers the API and keeps the back-off alive
+    # indefinitely.
+    if time.time() < _api_backoff_until:
+        secs = int(_api_backoff_until - time.time())
+        if force:
+            raise RuntimeError(
+                f"API 限流退避中（HTTP 429），{secs} 秒后再试")
+        stale = _stale_with_reason("被限流（HTTP 429），暂缓轮询")
+        if stale:
+            return stale
+
     creds = load_creds()
+    if creds.expired:
+        if force:
+            # User-initiated refresh: rotate the token synchronously so the
+            # API call below actually has a fresh one. Otherwise force=True
+            # just guarantees a 401 → triggers 429 → "刷新失败".
+            _refresh_token_sync()
+            try:
+                creds = load_creds()
+            except (OSError, KeyError, ValueError):
+                pass
+            if creds.expired:
+                raise RuntimeError(
+                    "token 已过期，且本地 `claude --version` 刷新失败 — "
+                    "请手动在终端跑一次任意 claude 命令后再点刷新")
+        else:
+            stale = _stale_with_reason("token 已过期，正在后台刷新")
+            if stale:
+                _refresh_token_bg()
+                return stale
+            # No stale data at all: fall through and attempt the API call so we
+            # at least get a proper error and trigger the refresh path below.
+
     req = urllib.request.Request(
         USAGE_URL,
         headers={
@@ -171,15 +257,17 @@ def fetch_usage(force: bool = False, ttl: float | None = None) -> UsageSnapshot:
         return parse_usage(raw)
     except (urllib.error.URLError, urllib.error.HTTPError, OSError,
             json.JSONDecodeError) as e:
+        if isinstance(e, urllib.error.HTTPError):
+            if e.code == 429:
+                _api_backoff_until = time.time() + 300  # 5-minute back-off
+            elif e.code == 401:
+                _refresh_token_bg()
         if force:
             raise RuntimeError(_explain_fetch_error(e)) from e
-        stale = _read_cache(ttl=86400)
+        reason = _explain_fetch_error(e)
+        stale = _stale_with_reason(reason)
         if stale:
-            stale.source = "cache(stale)"
             return stale
-        snap = _read_statusline_snapshot(max_age_sec=86400)
-        if snap:
-            return snap
         raise RuntimeError(f"usage endpoint unreachable and no cache: {e}") from e
 
 
@@ -243,12 +331,15 @@ def format_snapshot(s: UsageSnapshot) -> str:
     if not s.five_hour.active:
         lines.append("  note: no active 5h window - your next message starts one.")
     if "stale" in s.source or s.source == "statusline":
-        try:
-            if load_creds().expired:
-                lines.append(
-                    "  warning: OAuth token expired, live data unavailable - "
-                    "any 'claude' command (e.g. nightshift warmup) refreshes it."
-                )
-        except (OSError, KeyError, ValueError):
-            pass
+        if s.stale_reason:
+            lines.append(f"  warning: {s.stale_reason}")
+        else:
+            try:
+                if load_creds().expired:
+                    lines.append(
+                        "  warning: OAuth token expired, live data unavailable - "
+                        "any 'claude' command (e.g. nightshift warmup) refreshes it."
+                    )
+            except (OSError, KeyError, ValueError):
+                pass
     return "\n".join(lines)

@@ -52,6 +52,13 @@ class Job:
     paused: bool = False
     # Extra directories claude is allowed to read/write (--add-dir flags).
     add_dirs: list = field(default_factory=list)
+    # Number of times this job has already been attempted. Incremented by the
+    # runner on a non-rate-limit failure so it can auto-retry up to
+    # runner.max_retries before giving up. Resets to 0 on success/archive.
+    attempt: int = 0
+    # Last error tail kept on the job so the panel can show *why* a retry
+    # is pending without forcing the user to open the log.
+    last_error: str = ""
 
     def __post_init__(self) -> None:
         if self.order is None:
@@ -100,6 +107,12 @@ def _write_job(job: Job) -> None:
     job.path.write_text(
         json.dumps(asdict(job), indent=2, ensure_ascii=False), encoding="utf-8"
     )
+
+
+def save_job(job: Job) -> None:
+    """Persist a Job back to the queue (used by the runner to bump
+    `attempt`/`last_error` after a failure that will be auto-retried)."""
+    _write_job(job)
 
 
 def get_job(job_id: str) -> Job | None:
@@ -214,6 +227,27 @@ def archive_job(job: Job, success: bool, log_text: str) -> Path:
     log_path = dest_dir / f"{job.id}.log"
     log_path.write_text(log_text, encoding="utf-8")
     return dest
+
+
+def requeue_failed(job_id: str) -> "Job | None":
+    """Re-add a failed job to the queue as a fresh attempt (resets attempt counter)."""
+    p = FAILED_DIR / f"{job_id}.json"
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return new_job(
+        prompt=data.get("prompt", ""),
+        cwd=data.get("cwd", ""),
+        model=data.get("model", ""),
+        permission_mode=data.get("permission_mode", ""),
+        priority=data.get("priority", 5),
+        timeout_min=data.get("timeout_min", 0),
+        session_id=data.get("session_id", ""),
+        add_dirs=data.get("add_dirs", []),
+    )
 
 
 def format_jobs(jobs: list[Job]) -> str:

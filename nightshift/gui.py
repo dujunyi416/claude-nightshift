@@ -188,6 +188,7 @@ class App:
                 "source": u.source,
                 "fetched_local": f"{u.fetched_at.astimezone():%H:%M:%S}",
                 "token_expired": token_expired,
+                "stale_reason": u.stale_reason,
             }
         weekly = None
         if u:
@@ -205,6 +206,8 @@ class App:
         cfg = load_config()
         kw = cfg.get("keepwarm", {})
         tg = cfg.get("telegram", {})
+        rcfg = cfg.get("runner", {})
+        max_retries = int(rcfg.get("max_retries", 2))
         running = self._watch_running()
         return {
             "usage": usage,
@@ -219,12 +222,15 @@ class App:
                          "default_cwd": tg.get("default_cwd", "")},
             "warmup_time": (load_config()["warmup"]["times"] or ["07:00"])[0],
             "schedule": self._schedule_text or self._load_schedule_text(),
+            "max_retries": max_retries,
             "queue": [
                 {"id": j.id, "prompt": j.prompt.replace("\n", " ")[:80],
                  "cwd_name": Path(j.cwd).name,
                  "paused": j.paused,
                  "session_short": j.session_id[:8] if j.session_id else "",
-                 "add_dirs": j.add_dirs or []}
+                 "add_dirs": j.add_dirs or [],
+                 "attempt": j.attempt,
+                 "last_error": (j.last_error or "")[:200]}
                 for j in load_jobs()
             ],
             "running": self._running_view(),
@@ -619,6 +625,14 @@ class App:
         ok = jobs_update(job_id, prompt=prompt, cwd=cwd, add_dirs=add_dirs)
         return {"ok": ok, "message": "已保存修改" if ok else "找不到该任务"}
 
+    def rerun_job(self, job_id: str) -> dict:
+        from .jobs import requeue_failed
+
+        job = requeue_failed(job_id)
+        if job is None:
+            return {"ok": False, "message": "找不到该失败任务的记录"}
+        return {"ok": True, "id": job.id, "message": "已重新加入队列"}
+
     def reorder_jobs(self, ids: list) -> dict:
         from .jobs import reorder_jobs as jobs_reorder
 
@@ -657,12 +671,14 @@ class App:
             self._kill_watch()
             return {"ok": True, "running": False}
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        log = (DATA_DIR / "logs" / "watch_gui.log").open("a", encoding="utf-8")
-        self.watch_proc = subprocess.Popen(
-            [sys.executable, "-m", "nightshift", "watch"],
-            cwd=Path(__file__).resolve().parent.parent,
-            stdout=log, stderr=subprocess.STDOUT, creationflags=flags,
-        )
+        log_path = DATA_DIR / "logs" / "watch_gui.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as log:
+            self.watch_proc = subprocess.Popen(
+                [sys.executable, "-m", "nightshift", "watch"],
+                cwd=Path(__file__).resolve().parent.parent,
+                stdout=log, stderr=subprocess.STDOUT, creationflags=flags,
+            )
         return {"ok": True, "running": True, "pid": self.watch_proc.pid}
 
     # ----- autostart -----

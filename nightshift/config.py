@@ -41,6 +41,13 @@ DEFAULTS: dict[str, Any] = {
         # lets the model coordinate related tasks). Session-bound (resume)
         # jobs are never merged.
         "merge_same_cwd": True,
+        # On non-rate-limit failure (claude crashed, network blip, …) the
+        # runner keeps the job in the queue and reruns it. 0 disables retry.
+        # Total attempts = 1 + max_retries.
+        "max_retries": 2,
+        # Seconds to wait between retry attempts (so a permanently-broken job
+        # doesn't burn through retries instantly).
+        "retry_backoff_sec": 30,
     },
     "resume": {
         # Auto-resume sessions that were cut off by the rate limit.

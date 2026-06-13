@@ -365,7 +365,11 @@ async function refresh() {
     fmtWin(s.usage.five_hour,'u5','b5','r5');
     fmtWin(s.usage.seven_day,'u7','b7','r7');
     $('src').textContent = `更新 ${s.usage.fetched_local} · 来源 ${s.usage.source}`;
-    if (s.usage.token_expired && (s.usage.source || '').includes('stale')) {
+    const staleReason = s.usage.stale_reason || '';
+    if (staleReason) {
+      $('src').textContent += ' · ⚠ ' + staleReason;
+      $('src').style.color = '#ffd60a';
+    } else if (s.usage.token_expired && (s.usage.source || '').includes('stale')) {
       $('src').textContent += ' · ⚠ token 已过期，跑任意 claude 命令可刷新';
       $('src').style.color = '#ffd60a';
     } else {
@@ -395,17 +399,23 @@ async function refresh() {
   }
   if (!$('wtime').matches(':focus')) $('wtime').value = s.warmup_time;
   $('wstatus').textContent = s.schedule;
-  $('queue').innerHTML = s.queue.map((j, i) =>
-    `<li class="qitem${j.paused?' paused':''}" data-id="${j.id}" draggable="true"
+  const maxRetries = s.max_retries || 0;
+  $('queue').innerHTML = s.queue.map((j, i) => {
+    const retryBadge = j.attempt > 0
+      ? `<span class="badge cut" title="${esc(j.last_error || '上次失败已自动重新排队')}">重试 ${j.attempt}/${maxRetries}</span>`
+      : '';
+    return `<li class="qitem${j.paused?' paused':''}" data-id="${j.id}" draggable="true"
       ondragstart="qDragStart(event)" ondragover="qDragOver(event)"
       ondragleave="qDragLeave(event)" ondrop="qDrop(event)" ondragend="qDragEnd(event)">
      <span class="drag" title="拖动排序">⠿</span>
      <div class="grow"><div class="t" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
      <div class="muted t">${i===0&&!j.paused?'▶ 下一个 · ':''}${j.session_short ? '↻ 续写 '+j.session_short : '新会话'} · ${esc(j.cwd_name)}${j.add_dirs&&j.add_dirs.length?' +'+j.add_dirs.map(d=>d.split(/[\\/]/).pop()).join(','):''}${j.paused?' · ⏸ 已暂停':''}</div></div>
+     ${retryBadge}
      <button class="gray small" title="置顶" onclick="post('/api/queue/pin',{id:'${j.id}'}).then(refresh)">↑</button>
      <button class="gray small" title="${j.paused?'启用':'暂停'}" onclick="post('/api/queue/pause',{id:'${j.id}',paused:${!j.paused}}).then(refresh)">${j.paused?'▶':'⏸'}</button>
      <button class="gray small" onclick="editJob('${j.id}')">改</button>
-     <button class="red small" onclick="post('/api/queue/remove',{id:'${j.id}'}).then(refresh)">删</button></li>`).join('')
+     <button class="red small" onclick="post('/api/queue/remove',{id:'${j.id}'}).then(refresh)">删</button></li>`;
+  }).join('')
     || '<li class="muted">队列为空</li>';
   const rn = s.running;
   if (rn) {
