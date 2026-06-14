@@ -465,12 +465,17 @@ async function loadHistory() {
   $('history').innerHTML = order.map(d => {
     const isToday = d === todayStr;
     const label = _histDateLabel(d);
-    const rows = groups[d].map(it => `
+    const rows = groups[d].map(it => {
+      const rerunBtn = it.status === 'failed' && !it.kind
+        ? `<button class="gray small" onclick="rerunJob('${it.id}')">重跑</button>`
+        : '';
+      return `
       <li><div class="grow"><div class="t" title="${esc(it.prompt)}">${esc(it.prompt)}</div>
         <div class="muted">${it.when.slice(6)}</div></div>
         <span class="badge ${it.status==='done'?'ok':'fail'}">${it.status==='done'?'完成':'失败'}</span>
-        <button class="gray small" onclick="showLog('${it.id}','${it.status}','${d}')">日志</button></li>`
-    ).join('');
+        ${rerunBtn}
+        <button class="gray small" onclick="showLog('${it.id}','${it.status}','${d}')">日志</button></li>`;
+    }).join('');
     return `<details class="hgroup" ${isToday?'open':''} id="hg-${d}">
       <summary><span class="arrow">▶</span>
         <span class="dlabel">${label}</span>
@@ -484,6 +489,10 @@ async function showLog(id, status, date) {
   $('logview').style.display = 'block';
   $('logview').textContent = r.text;
   $('logview').scrollIntoView({behavior:'smooth', block:'nearest'});
+}
+async function rerunJob(id) {
+  const r = await post('/api/history/rerun', {id});
+  if (r.ok) { refresh(); } else { alert(r.message || '重跑失败'); }
 }
 async function applyWarmup() {
   const r = await post('/api/warmup/apply', {time: $('wtime').value.trim()});
@@ -678,6 +687,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             "/api/autostart": lambda: self.app.set_autostart(
                 bool(body.get("enabled"))),
             "/api/shortcut": self.app.create_shortcut,
+            "/api/history/rerun": lambda: self.app.rerun_job(
+                body.get("id", "")),
         }
         fn = routes.get(self.path)
         if fn is None:
