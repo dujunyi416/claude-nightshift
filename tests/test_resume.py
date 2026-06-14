@@ -132,5 +132,47 @@ class TestScanInterrupted(unittest.TestCase):
             resume.pending_resumes(48, projects_dir=self.root, idle_min=5), [])
 
 
+class TestResolveLaunchCwd(unittest.TestCase):
+    """The transcript may record a subdir cwd if the user cd'd mid-session,
+    but `claude --resume` must be launched from the project root that
+    matches the transcript's project-key folder. See resume.py."""
+
+    def _session(self, project_key: str, recorded_cwd: str) -> resume.InterruptedSession:
+        root = Path(tempfile.mkdtemp(prefix="ns_proj_"))
+        proj = root / project_key
+        proj.mkdir()
+        transcript = proj / "sess.jsonl"
+        transcript.write_text("{}\n", encoding="utf-8")
+        return resume.InterruptedSession(
+            session_id="sess",
+            cwd=recorded_cwd,
+            interrupted_at=datetime.now(timezone.utc),
+            error_text="",
+            transcript=transcript,
+        )
+
+    def test_recorded_cwd_already_at_project_root(self):
+        s = self._session("C--proj-root", "C:\\proj\\root")
+        self.assertEqual(resume._resolve_launch_cwd(s), "C:\\proj\\root")
+
+    def test_climbs_to_project_root_when_recorded_is_subdir(self):
+        # The recorded cwd is a subdir the user cd'd into; the project key
+        # encodes the parent. We should climb back up to the parent.
+        s = self._session("C--proj-root", "C:\\proj\\root\\sub")
+        self.assertEqual(resume._resolve_launch_cwd(s), "C:\\proj\\root")
+
+    def test_falls_back_to_recorded_when_no_match(self):
+        # The project key does not match recorded cwd or any parent ->
+        # keep the recorded cwd (existing behaviour) if it's a real dir.
+        existing = tempfile.mkdtemp(prefix="ns_cwd_")
+        s = self._session("totally-unrelated-key", existing)
+        self.assertEqual(resume._resolve_launch_cwd(s), existing)
+
+    def test_falls_back_to_home_when_recorded_missing(self):
+        s = self._session("totally-unrelated-key",
+                          "C:\\nope\\does\\not\\exist")
+        self.assertEqual(resume._resolve_launch_cwd(s), str(Path.home()))
+
+
 if __name__ == "__main__":
     unittest.main()

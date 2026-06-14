@@ -253,6 +253,31 @@ def pending_resumes(lookback_hours: float = 48,
     return pending
 
 
+def _encode_project_key(path: str | Path) -> str:
+    """Mirror Claude Code's project-key encoding: every non-alphanumeric
+    character in the absolute cwd becomes a single dash. The folder under
+    ~/.claude/projects/ is named with this encoding."""
+    return "".join(c if c.isalnum() else "-" for c in str(path))
+
+
+def _resolve_launch_cwd(s: InterruptedSession) -> str:
+    """Pick the cwd to launch `claude --resume` from.
+
+    The transcript records each turn's *current* cwd, which can change
+    mid-session (the user may `cd` into a subdir). But Claude looks up
+    `--resume <id>` under the project key derived from its launch cwd, and
+    that key was fixed when the session started. So we walk from the
+    recorded cwd up through its parents and use the first one whose
+    encoding matches the transcript's project-key folder name."""
+    project_key = s.transcript.parent.name
+    recorded = Path(s.cwd) if s.cwd else None
+    if recorded is not None:
+        for candidate in (recorded, *recorded.parents):
+            if _encode_project_key(candidate) == project_key:
+                return str(candidate)
+    return s.cwd if s.cwd and Path(s.cwd).is_dir() else str(Path.home())
+
+
 def resume_session(s: InterruptedSession, cfg: dict | None = None,
                    prompt: str = "") -> bool:
     cfg = cfg or load_config()
@@ -262,7 +287,9 @@ def resume_session(s: InterruptedSession, cfg: dict | None = None,
     mode = rcfg.get("permission_mode", "")
     if mode:
         cmd += ["--permission-mode", mode]
-    cwd = s.cwd if Path(s.cwd).is_dir() else str(Path.home())
+    cwd = _resolve_launch_cwd(s)
+    if not Path(cwd).is_dir():
+        cwd = str(Path.home())
     _log(f"resuming {s.session_id[:8]} ({s.reason}/{s.confidence}) in {cwd}")
     _log(f"  (was: {s.error_text})")
 
