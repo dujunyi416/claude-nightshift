@@ -8,7 +8,7 @@
 
 > 命令行命令、Python 包名、数据目录仍叫 `nightshift`（保证老配置不受影响），"Sleep Well" 只是对外展示名。
 
-零第三方依赖（Python 3.10+ 标准库），Windows 优先（任务计划程序集成），核心命令在任何能跑 Claude Code 的平台都可用。
+零第三方依赖（Python 3.10+ 标准库），内置定时调度：Windows 用任务计划程序，Linux/macOS 用 cron；核心命令在任何能跑 Claude Code 的平台都可用。
 
 ---
 
@@ -68,7 +68,7 @@ python -m nightshift status
 | `nightshift resume` | 找出并续跑被限额打断的会话 |
 | `nightshift watch` | 全自动驾驶：额度一允许就自动续跑中断会话 + 清空队列 |
 | `nightshift learn` | 分析你的作息节律，建议预热时间 |
-| `nightshift schedule --warmup 07:00` | 注册每日 Windows 计划任务（可从睡眠唤醒电脑） |
+| `nightshift schedule --warmup 07:00` | 注册每日计划任务——Windows 用任务计划程序，Linux/macOS 用 cron |
 | `nightshift schedule --auto` | 从历史记录学习预热时间并注册 |
 | `nightshift unschedule` | 移除所有 nightshift 计划任务 |
 | `nightshift tray` | 任务栏托盘图标 + 网页设置面板 |
@@ -84,7 +84,9 @@ python -m nightshift status
 nightshift schedule --warmup 07:00     # 或自动学习: nightshift schedule --auto
 ```
 
-注册一个每日 07:00 的计划任务（已启用"从睡眠唤醒"），发送一条最小的 haiku 提示。成本：约等于零。效果：5h 窗口变成 07:00–12:00 而不是 09:00–14:00——你刚要撞墙的时候新窗口已经就位。
+注册一个每日 07:00 的计划任务，发送一条最小的 haiku 提示——在 Windows 上是任务计划程序任务（已启用"从睡眠唤醒"），在 Linux/macOS 上是一条 cron 记录。成本：约等于零。效果：5h 窗口变成 07:00–12:00 而不是 09:00–14:00——你刚要撞墙的时候新窗口已经就位。
+
+> Linux/macOS 需要 `crontab` 命令（以及正在运行的 cron 服务）。与 Windows 任务不同，cron 无法唤醒休眠的机器——请保持主机开机，或配合系统的唤醒定时器使用。记录都带 `# ClaudeNightshift:<kind>` 标记，用 `nightshift unschedule` 一键清除。
 
 `--auto` 会分析你最近 30 天的会话记录自动推算最优时间（`nightshift learn` 可单独查看，含每小时活跃度直方图）。
 

@@ -10,7 +10,7 @@
 
 [中文文档 →](README.zh-CN.md)
 
-Zero dependencies (Python 3.10+ standard library only). Windows-first (Task Scheduler integration), core commands work anywhere Claude Code runs.
+Zero dependencies (Python 3.10+ standard library only). Built-in scheduling on Windows (Task Scheduler) and Linux/macOS (cron); core commands work anywhere Claude Code runs.
 
 ---
 
@@ -64,7 +64,7 @@ Optionally `pip install -e .` to get a global `nightshift` command.
 | `nightshift resume` | Find and continue sessions the limit cut off |
 | `nightshift watch` | Autopilot: auto-resume + drain queue whenever quota allows |
 | `nightshift learn` | Analyze your usage rhythm, suggest a warmup time |
-| `nightshift schedule --warmup 07:00` | Register a daily Windows task (wakes PC from sleep) |
+| `nightshift schedule --warmup 07:00` | Register a daily task — Task Scheduler on Windows, cron on Linux/macOS |
 | `nightshift schedule --auto` | Learn the warmup time from your history, then schedule it |
 | `nightshift tray` | System tray icon + web settings panel |
 | `nightshift config` | Show config file path and current settings |
@@ -79,7 +79,9 @@ Optionally `pip install -e .` to get a global `nightshift` command.
 nightshift schedule --warmup 07:00     # or: nightshift schedule --auto
 ```
 
-Registers a Windows scheduled task (with *wake-from-sleep* enabled) that sends one minimal haiku-model prompt at 07:00. Cost: a fraction of a percent of quota. Effect: your 5h window runs 07:00–12:00 instead of 09:00–14:00, so a fresh window is already waiting when the first one would have run dry.
+Registers a daily scheduled task that sends one minimal haiku-model prompt at 07:00 — a Windows Task Scheduler task (with *wake-from-sleep* enabled) or a Linux/macOS cron entry. Cost: a fraction of a percent of quota. Effect: your 5h window runs 07:00–12:00 instead of 09:00–14:00, so a fresh window is already waiting when the first one would have run dry.
+
+> On Linux/macOS this needs the `crontab` command (and a running cron service). Unlike the Windows task, cron can't wake a sleeping machine — keep the host powered on, or pair it with your OS's wake timer. Entries are tagged `# ClaudeNightshift:<kind>`; remove them with `nightshift unschedule`.
 
 `--auto` infers the optimal time from your last 30 days of session history — `nightshift learn` shows the full analysis with an hourly activity histogram.
 

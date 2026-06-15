@@ -139,12 +139,19 @@ def cmd_learn(args: argparse.Namespace) -> int:
     return 0
 
 
+def _scheduler():
+    """Platform scheduling backend. Windows uses Task Scheduler; Linux/macOS
+    use cron. Both modules expose the same register_daily / unregister_all /
+    list_tasks interface."""
+    if os.name == "nt":
+        from . import schedule_win as backend
+    else:
+        from . import schedule_posix as backend
+    return backend
+
+
 def cmd_schedule(args: argparse.Namespace) -> int:
-    if os.name != "nt":
-        print("automatic scheduling is implemented for Windows only; "
-              "use cron on other systems (see README).")
-        return 1
-    from .schedule_win import list_tasks, register_daily
+    backend = _scheduler()
 
     did_something = False
     if args.auto:
@@ -158,26 +165,23 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         print(f"learned warmup time: {rhythm.suggested_warmup}")
         args.warmup = rhythm.suggested_warmup
     if args.warmup:
-        register_daily("warmup", args.warmup)
+        if not backend.register_daily("warmup", args.warmup):
+            return 1
         cfg = load_config()
         cfg["warmup"]["times"] = [args.warmup]
         save_config(cfg)
         did_something = True
     if args.runner:
-        register_daily("run", args.runner)
+        if not backend.register_daily("run", args.runner):
+            return 1
         did_something = True
     if not did_something:
-        print(list_tasks())
+        print(backend.list_tasks())
     return 0
 
 
 def cmd_unschedule(args: argparse.Namespace) -> int:
-    if os.name != "nt":
-        print("nothing to do (Windows only).")
-        return 0
-    from .schedule_win import unregister_all
-
-    unregister_all()
+    _scheduler().unregister_all()
     return 0
 
 
@@ -288,7 +292,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_learn)
 
     sp = sub.add_parser("schedule",
-                        help="register daily Windows tasks (no args: list)")
+                        help="register daily tasks via Task Scheduler "
+                             "(Windows) or cron (Linux/macOS); no args: list")
     sp.add_argument("--warmup", metavar="HH:MM", default="",
                     help="daily warmup time")
     sp.add_argument("--runner", metavar="HH:MM", default="",
