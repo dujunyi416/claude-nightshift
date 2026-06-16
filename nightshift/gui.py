@@ -245,7 +245,7 @@ class App:
         }
 
     def _load_schedule_text(self) -> str:
-        from .schedule_win import list_tasks
+        from .schedule import list_tasks
 
         self._schedule_text = list_tasks()
         return self._schedule_text
@@ -255,7 +255,7 @@ class App:
     def apply_warmup(self, t: str) -> dict:
         if not re.fullmatch(r"\d{1,2}:\d{2}", t):
             return {"ok": False, "message": "时间格式应为 HH:MM，例如 07:00"}
-        from .schedule_win import register_daily
+        from .schedule import register_daily
 
         ok = register_daily("warmup", t)
         if ok:
@@ -264,10 +264,10 @@ class App:
             save_config(cfg)
             self._load_schedule_text()
         return {"ok": ok, "message":
-                f"已注册：每天 {t} 自动预热（可从睡眠唤醒）" if ok else "注册失败"}
+                f"已注册：每天 {t} 自动预热" if ok else "注册失败"}
 
     def remove_warmup(self) -> dict:
-        from .schedule_win import unregister_all
+        from .schedule import unregister_all
 
         n = unregister_all()
         self._load_schedule_text()
@@ -292,7 +292,14 @@ class App:
 
         ok = warmup()
         self.refresh_usage(force=True)
-        return {"ok": ok}
+        active = bool(getattr(self, "usage", None)
+                      and self.usage.five_hour.active)
+        if ok:
+            msg = ("5h 窗口已是激活状态，无需预热" if active
+                   else "已预热：5h 窗口已激活")
+        else:
+            msg = "预热失败，请查看 warmup.log"
+        return {"ok": ok, "message": msg}
 
     # ----- sessions -----
 
