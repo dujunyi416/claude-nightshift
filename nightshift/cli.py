@@ -140,11 +140,11 @@ def cmd_learn(args: argparse.Namespace) -> int:
 
 
 def cmd_schedule(args: argparse.Namespace) -> int:
-    if os.name != "nt":
-        print("automatic scheduling is implemented for Windows only; "
+    if os.name != "nt" and sys.platform != "darwin":
+        print("automatic scheduling is implemented for Windows and macOS only; "
               "use cron on other systems (see README).")
         return 1
-    from .schedule_win import list_tasks, register_daily
+    from .schedule import list_tasks, register_daily
 
     did_something = False
     if args.auto:
@@ -158,13 +158,13 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         print(f"learned warmup time: {rhythm.suggested_warmup}")
         args.warmup = rhythm.suggested_warmup
     if args.warmup:
-        register_daily("warmup", args.warmup)
+        register_daily("warmup", args.warmup, wake=args.wake)
         cfg = load_config()
         cfg["warmup"]["times"] = [args.warmup]
         save_config(cfg)
         did_something = True
     if args.runner:
-        register_daily("run", args.runner)
+        register_daily("run", args.runner, wake=args.wake)
         did_something = True
     if not did_something:
         print(list_tasks())
@@ -172,12 +172,15 @@ def cmd_schedule(args: argparse.Namespace) -> int:
 
 
 def cmd_unschedule(args: argparse.Namespace) -> int:
-    if os.name != "nt":
-        print("nothing to do (Windows only).")
+    if os.name != "nt" and sys.platform != "darwin":
+        print("nothing to do (Windows/macOS only).")
         return 0
-    from .schedule_win import unregister_all
+    from .schedule import unregister_all
 
     unregister_all()
+    if args.wake and sys.platform == "darwin":
+        from .schedule_mac import clear_wake
+        clear_wake()
     return 0
 
 
@@ -288,16 +291,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_learn)
 
     sp = sub.add_parser("schedule",
-                        help="register daily Windows tasks (no args: list)")
+                        help="register daily scheduled tasks (no args: list)")
     sp.add_argument("--warmup", metavar="HH:MM", default="",
                     help="daily warmup time")
     sp.add_argument("--runner", metavar="HH:MM", default="",
                     help="daily queue-runner start time")
     sp.add_argument("--auto", action="store_true",
                     help="learn the warmup time from your history")
+    sp.add_argument("--wake", action="store_true",
+                    help="also wake/power on the machine for the job "
+                         "(Windows: always on; macOS: programs pmset, needs sudo)")
     sp.set_defaults(func=cmd_schedule)
 
     sp = sub.add_parser("unschedule", help="remove all nightshift tasks")
+    sp.add_argument("--wake", action="store_true",
+                    help="also cancel the macOS pmset wake schedule (needs sudo)")
     sp.set_defaults(func=cmd_unschedule)
 
     sp = sub.add_parser("statusline",

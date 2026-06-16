@@ -145,7 +145,8 @@ PAGE = """<!doctype html>
   <div class="bar"><div id="b7" style="width:0%;background:#2e9e4f"></div></div>
   <div class="muted" id="weekly"></div>
   <div class="row"><button class="gray" id="rbtn" onclick="doRefresh()">立即刷新</button>
-  <button class="gray" onclick="act('/api/warmup_now')">立即预热窗口</button></div>
+  <button class="gray" id="wnbtn" onclick="warmupNow()">立即预热窗口</button>
+  <span class="muted" id="wnstatus"></span></div>
 </div>
 
 <div class="card span2"><h2>后台运行监控 — 队列在后台跑，这里看现在跑到哪</h2>
@@ -207,6 +208,8 @@ PAGE = """<!doctype html>
     <button onclick="applyWarmup()">应用</button>
     <button class="red" onclick="act('/api/warmup/remove').then(refresh)">移除</button>
     <button class="gray" onclick="suggest()">学习我的作息</button></div>
+  <div class="row"><label><input type="checkbox" id="wwake"> 睡眠时也唤醒电脑
+    <span class="muted">（macOS 需授权一次系统密码；Windows 默认开启）</span></label></div>
   <div class="muted" id="wstatus"></div>
 </div>
 
@@ -260,6 +263,18 @@ async function post(url, body) {
   return r.json();
 }
 const act = url => post(url);
+async function warmupNow() {
+  const btn = $('wnbtn'), s = $('wnstatus');
+  btn.disabled = true; s.textContent = '预热中…';
+  try {
+    const r = await post('/api/warmup_now');
+    s.textContent = r.message || (r.ok ? '完成' : '失败');
+  } catch (e) {
+    s.textContent = '请求失败';
+  } finally {
+    btn.disabled = false; refresh();
+  }
+}
 function fmtWin(w, u, b, r) {
   if (!w || w.utilization==null) { $(u).textContent='无数据'; return; }
   $(u).textContent = Math.round(w.utilization)+'%';
@@ -495,7 +510,8 @@ async function rerunJob(id) {
   if (r.ok) { refresh(); } else { alert(r.message || '重跑失败'); }
 }
 async function applyWarmup() {
-  const r = await post('/api/warmup/apply', {time: $('wtime').value.trim()});
+  const r = await post('/api/warmup/apply',
+    {time: $('wtime').value.trim(), wake: $('wwake').checked});
   $('wstatus').textContent = r.message; refresh();
 }
 async function suggest() {
@@ -655,7 +671,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             "/api/refresh": lambda: self.app.refresh_usage(force=True),
             "/api/warmup_now": self.app.warmup_now,
             "/api/warmup/apply": lambda: self.app.apply_warmup(
-                body.get("time", "")),
+                body.get("time", ""), wake=bool(body.get("wake"))),
             "/api/warmup/remove": self.app.remove_warmup,
             "/api/queue/add": lambda: self.app.add_job(
                 body.get("prompt", ""), body.get("cwd", ""),
