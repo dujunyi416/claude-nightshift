@@ -133,7 +133,9 @@ Without pystray/pillow the panel still works — `nightshift tray` simply opens 
 
 Two sources, in priority order:
 
-**1. OAuth usage endpoint** — `GET https://api.anthropic.com/api/oauth/usage` with the Bearer token from `~/.claude/.credentials.json` and the `anthropic-beta: oauth-2025-04-20` header. Returns `five_hour` / `seven_day` blocks with `utilization` (%) and `resets_at`. Responses are cached (60s default); on errors Sleep Well degrades to stale cache rather than crashing.
+**1. OAuth usage endpoint** — `GET https://api.anthropic.com/api/oauth/usage` with the Bearer token Claude Code stores locally and the `anthropic-beta: oauth-2025-04-20` header. Returns `five_hour` / `seven_day` blocks with `utilization` (%) and `resets_at`. Responses are cached (60s default); on errors Sleep Well degrades to stale cache rather than crashing.
+
+> **Where the token lives.** On Linux/Windows it is `~/.claude/.credentials.json`. On **macOS** Claude Code keeps it in the login **Keychain** (service `Claude Code-credentials`) and rotates it there, so Sleep Well reads the Keychain directly — no manual export needed, and the token never goes stale behind a one-off file copy. macOS may prompt once to allow `security` to read the item; choose *Always Allow*.
 
 **2. Statusline snapshot** (optional, zero-network) — Claude Code pipes `rate_limits` into statusline commands. Add to `~/.claude/settings.json`:
 
