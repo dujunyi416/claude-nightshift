@@ -64,7 +64,7 @@ Optionally `pip install -e .` to get a global `nightshift` command.
 | `nightshift resume` | Find and continue sessions the limit cut off |
 | `nightshift watch` | Autopilot: auto-resume + drain queue whenever quota allows |
 | `nightshift learn` | Analyze your usage rhythm, suggest a warmup time |
-| `nightshift schedule --warmup 07:00` | Register a daily Windows task (wakes PC from sleep) |
+| `nightshift schedule --warmup 07:00` | Register a daily task (Windows Task Scheduler / macOS launchd) |
 | `nightshift schedule --auto` | Learn the warmup time from your history, then schedule it |
 | `nightshift tray` | System tray icon + web settings panel |
 | `nightshift config` | Show config file path and current settings |
@@ -79,7 +79,7 @@ Optionally `pip install -e .` to get a global `nightshift` command.
 nightshift schedule --warmup 07:00     # or: nightshift schedule --auto
 ```
 
-Registers a Windows scheduled task (with *wake-from-sleep* enabled) that sends one minimal haiku-model prompt at 07:00. Cost: a fraction of a percent of quota. Effect: your 5h window runs 07:00–12:00 instead of 09:00–14:00, so a fresh window is already waiting when the first one would have run dry.
+Registers a daily scheduled task that sends one minimal haiku-model prompt at 07:00. On Windows it is a Task Scheduler job with *wake-from-sleep* enabled; on **macOS** it is a launchd agent (which runs the missed job the moment the Mac next wakes). Cost: a fraction of a percent of quota. Effect: your 5h window runs 07:00–12:00 instead of 09:00–14:00, so a fresh window is already waiting when the first one would have run dry.
 
 `--auto` infers the optimal time from your last 30 days of session history — `nightshift learn` shows the full analysis with an hourly activity histogram.
 

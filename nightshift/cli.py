@@ -140,11 +140,11 @@ def cmd_learn(args: argparse.Namespace) -> int:
 
 
 def cmd_schedule(args: argparse.Namespace) -> int:
-    if os.name != "nt":
-        print("automatic scheduling is implemented for Windows only; "
+    if os.name != "nt" and sys.platform != "darwin":
+        print("automatic scheduling is implemented for Windows and macOS only; "
               "use cron on other systems (see README).")
         return 1
-    from .schedule_win import list_tasks, register_daily
+    from .schedule import list_tasks, register_daily
 
     did_something = False
     if args.auto:
@@ -172,10 +172,10 @@ def cmd_schedule(args: argparse.Namespace) -> int:
 
 
 def cmd_unschedule(args: argparse.Namespace) -> int:
-    if os.name != "nt":
-        print("nothing to do (Windows only).")
+    if os.name != "nt" and sys.platform != "darwin":
+        print("nothing to do (Windows/macOS only).")
         return 0
-    from .schedule_win import unregister_all
+    from .schedule import unregister_all
 
     unregister_all()
     return 0
@@ -288,7 +288,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_learn)
 
     sp = sub.add_parser("schedule",
-                        help="register daily Windows tasks (no args: list)")
+                        help="register daily scheduled tasks (no args: list)")
     sp.add_argument("--warmup", metavar="HH:MM", default="",
                     help="daily warmup time")
     sp.add_argument("--runner", metavar="HH:MM", default="",
