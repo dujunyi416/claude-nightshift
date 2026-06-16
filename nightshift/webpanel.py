@@ -208,6 +208,8 @@ PAGE = """<!doctype html>
     <button onclick="applyWarmup()">应用</button>
     <button class="red" onclick="act('/api/warmup/remove').then(refresh)">移除</button>
     <button class="gray" onclick="suggest()">学习我的作息</button></div>
+  <div class="row"><label><input type="checkbox" id="wwake"> 睡眠时也唤醒电脑
+    <span class="muted">（macOS 需授权一次系统密码；Windows 默认开启）</span></label></div>
   <div class="muted" id="wstatus"></div>
 </div>
 
@@ -508,7 +510,8 @@ async function rerunJob(id) {
   if (r.ok) { refresh(); } else { alert(r.message || '重跑失败'); }
 }
 async function applyWarmup() {
-  const r = await post('/api/warmup/apply', {time: $('wtime').value.trim()});
+  const r = await post('/api/warmup/apply',
+    {time: $('wtime').value.trim(), wake: $('wwake').checked});
   $('wstatus').textContent = r.message; refresh();
 }
 async function suggest() {
@@ -668,7 +671,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             "/api/refresh": lambda: self.app.refresh_usage(force=True),
             "/api/warmup_now": self.app.warmup_now,
             "/api/warmup/apply": lambda: self.app.apply_warmup(
-                body.get("time", "")),
+                body.get("time", ""), wake=bool(body.get("wake"))),
             "/api/warmup/remove": self.app.remove_warmup,
             "/api/queue/add": lambda: self.app.add_job(
                 body.get("prompt", ""), body.get("cwd", ""),

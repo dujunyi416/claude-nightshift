@@ -158,13 +158,13 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         print(f"learned warmup time: {rhythm.suggested_warmup}")
         args.warmup = rhythm.suggested_warmup
     if args.warmup:
-        register_daily("warmup", args.warmup)
+        register_daily("warmup", args.warmup, wake=args.wake)
         cfg = load_config()
         cfg["warmup"]["times"] = [args.warmup]
         save_config(cfg)
         did_something = True
     if args.runner:
-        register_daily("run", args.runner)
+        register_daily("run", args.runner, wake=args.wake)
         did_something = True
     if not did_something:
         print(list_tasks())
@@ -178,6 +178,9 @@ def cmd_unschedule(args: argparse.Namespace) -> int:
     from .schedule import unregister_all
 
     unregister_all()
+    if args.wake and sys.platform == "darwin":
+        from .schedule_mac import clear_wake
+        clear_wake()
     return 0
 
 
@@ -295,9 +298,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="daily queue-runner start time")
     sp.add_argument("--auto", action="store_true",
                     help="learn the warmup time from your history")
+    sp.add_argument("--wake", action="store_true",
+                    help="also wake/power on the machine for the job "
+                         "(Windows: always on; macOS: programs pmset, needs sudo)")
     sp.set_defaults(func=cmd_schedule)
 
     sp = sub.add_parser("unschedule", help="remove all nightshift tasks")
+    sp.add_argument("--wake", action="store_true",
+                    help="also cancel the macOS pmset wake schedule (needs sudo)")
     sp.set_defaults(func=cmd_unschedule)
 
     sp = sub.add_parser("statusline",

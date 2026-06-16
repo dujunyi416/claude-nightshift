@@ -252,19 +252,20 @@ class App:
 
     # ----- warmup -----
 
-    def apply_warmup(self, t: str) -> dict:
+    def apply_warmup(self, t: str, wake: bool = False) -> dict:
         if not re.fullmatch(r"\d{1,2}:\d{2}", t):
             return {"ok": False, "message": "时间格式应为 HH:MM，例如 07:00"}
         from .schedule import register_daily
 
-        ok = register_daily("warmup", t)
+        ok = register_daily("warmup", t, wake=wake, gui=True)
         if ok:
             cfg = load_config()
             cfg["warmup"]["times"] = [t]
             save_config(cfg)
             self._load_schedule_text()
+        suffix = "（睡眠时也会唤醒）" if wake else ""
         return {"ok": ok, "message":
-                f"已注册：每天 {t} 自动预热" if ok else "注册失败"}
+                f"已注册：每天 {t} 自动预热{suffix}" if ok else "注册失败"}
 
     def remove_warmup(self) -> dict:
         from .schedule import unregister_all

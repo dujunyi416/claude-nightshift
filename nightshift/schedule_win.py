@@ -48,11 +48,15 @@ def _run_ps(command: str) -> subprocess.CompletedProcess:
     )
 
 
-def register_daily(kind: str, hhmm: str, extra_args: str = "") -> bool:
+def register_daily(kind: str, hhmm: str, extra_args: str = "",
+                   wake: bool = True, gui: bool = False) -> bool:
     """Register (or replace) a daily task. kind: 'warmup' or 'run'.
 
     The task name intentionally omits the time so that changing the time
-    overwrites the same task (via -Force) instead of leaving an orphan."""
+    overwrites the same task (via -Force) instead of leaving an orphan.
+
+    ``wake`` is accepted for interface parity with the macOS backend; Windows
+    tasks always wake the machine via -WakeToRun, so it is a no-op here."""
     try:
         hh, mm = hhmm.split(":")
         hhmm = f"{int(hh):02d}:{int(mm):02d}"

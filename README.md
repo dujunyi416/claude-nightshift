@@ -79,7 +79,7 @@ Optionally `pip install -e .` to get a global `nightshift` command.
 nightshift schedule --warmup 07:00     # or: nightshift schedule --auto
 ```
 
-Registers a daily scheduled task that sends one minimal haiku-model prompt at 07:00. On Windows it is a Task Scheduler job with *wake-from-sleep* enabled; on **macOS** it is a launchd agent (which runs the missed job the moment the Mac next wakes). Cost: a fraction of a percent of quota. Effect: your 5h window runs 07:00–12:00 instead of 09:00–14:00, so a fresh window is already waiting when the first one would have run dry.
+Registers a daily scheduled task that sends one minimal haiku-model prompt at 07:00. On Windows it is a Task Scheduler job with *wake-from-sleep* enabled; on **macOS** it is a launchd agent. By default launchd runs the missed job the moment the Mac next wakes; pass `--wake` (CLI) or tick *睡眠时也唤醒电脑 / wake from sleep* in the tray to also program a `pmset` wake so the Mac powers on by itself a couple of minutes early. The `pmset` step needs admin — the tray pops the native macOS auth dialog (no sudoers edits, no persistent privilege); the CLI uses `sudo`. Cost: a fraction of a percent of quota. Effect: your 5h window runs 07:00–12:00 instead of 09:00–14:00, so a fresh window is already waiting when the first one would have run dry.
 
 `--auto` infers the optimal time from your last 30 days of session history — `nightshift learn` shows the full analysis with an hourly activity histogram.
 

@@ -13,7 +13,8 @@ if sys.platform == "win32":
 elif sys.platform == "darwin":
     from .schedule_mac import register_daily, unregister_all, list_tasks
 else:
-    def register_daily(kind: str, hhmm: str, extra_args: str = "") -> bool:
+    def register_daily(kind: str, hhmm: str, extra_args: str = "",
+                       wake: bool = False, gui: bool = False) -> bool:
         print("automatic scheduling not implemented for this OS; use cron.")
         return False
 
