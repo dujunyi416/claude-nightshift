@@ -21,6 +21,10 @@ FAILED_DIR = DATA_DIR / "failed"
 LOGS_DIR = DATA_DIR / "logs"
 RUNNING_PATH = DATA_DIR / "running.json"
 
+# Monotonic order bump so jobs created in the same clock tick still sort
+# stably by creation sequence (Windows time.time() can repeat within 1ms).
+_last_order: float = 0.0
+
 
 def short_dir(cwd: str) -> str:
     """Last path component only - so Telegram never leaks the absolute path
@@ -72,6 +76,10 @@ class Job:
 def new_job(prompt: str, cwd: str, model: str = "", permission_mode: str = "",
             priority: int = 5, timeout_min: int = 0,
             session_id: str = "", add_dirs: list | None = None) -> Job:
+    global _last_order
+    created = time.time()
+    order = created if created > _last_order else _last_order + 0.001
+    _last_order = order
     job = Job(
         id=time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6],
         prompt=prompt,
@@ -79,6 +87,8 @@ def new_job(prompt: str, cwd: str, model: str = "", permission_mode: str = "",
         model=model,
         permission_mode=permission_mode,
         priority=priority,
+        created_at=created,
+        order=order,
         timeout_min=timeout_min,
         session_id=session_id,
         add_dirs=[d.strip() for d in (add_dirs or []) if d and d.strip()],

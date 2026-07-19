@@ -260,6 +260,33 @@ def _encode_project_key(path: str | Path) -> str:
     return "".join(c if c.isalnum() else "-" for c in str(path))
 
 
+def _iter_path_chain(path_str: str):
+    """Yield `path_str` and each parent, accepting Windows or POSIX separators.
+
+    Path(...).parents on Linux does not split on `\\`, so a transcript that
+    recorded `C:\\proj\\root\\sub` would never climb to `C:\\proj\\root` under
+    a POSIX Path. Walk the string ourselves instead.
+    """
+    if not path_str:
+        return
+    sep = "\\" if "\\" in path_str else "/"
+    cur = path_str.rstrip("\\/")
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        yield cur
+        if sep not in cur:
+            break
+        parent, _, _tail = cur.rpartition(sep)
+        if not parent or parent == cur:
+            break
+        # Windows drive root: keep `C:` as `C:\` so encoding still matches.
+        if len(parent) == 2 and parent[1] == ":":
+            yield parent + sep
+            break
+        cur = parent
+
+
 def _resolve_launch_cwd(s: InterruptedSession) -> str:
     """Pick the cwd to launch `claude --resume` from.
 
@@ -270,11 +297,10 @@ def _resolve_launch_cwd(s: InterruptedSession) -> str:
     recorded cwd up through its parents and use the first one whose
     encoding matches the transcript's project-key folder name."""
     project_key = s.transcript.parent.name
-    recorded = Path(s.cwd) if s.cwd else None
-    if recorded is not None:
-        for candidate in (recorded, *recorded.parents):
+    if s.cwd:
+        for candidate in _iter_path_chain(s.cwd):
             if _encode_project_key(candidate) == project_key:
-                return str(candidate)
+                return candidate
     return s.cwd if s.cwd and Path(s.cwd).is_dir() else str(Path.home())
 
 

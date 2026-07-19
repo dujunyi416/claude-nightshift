@@ -143,7 +143,7 @@ Two sources, in priority order:
 
 Sleep Well renders a compact status line *and* captures each update to `~/.nightshift/usage_snapshot.json` as a fallback quota source.
 
-The OAuth token expires every few hours and is refreshed whenever any `claude` command runs — which the warmup ping conveniently is. Sleep Well never writes to Claude's credential file.
+The OAuth access token expires every few hours. Recent Claude Code builds often skip refresh in non-interactive subprocesses, so Sleep Well refreshes via the public Claude Code OAuth client and writes the rotated tokens back to `~/.claude/.credentials.json` (same endpoint the CLI uses; refresh tokens are single-use, guarded by a file lock). If the refresh token itself is dead, run `claude auth login`.
 
 ---
 

@@ -17,6 +17,7 @@ fall back to a snapshot file written by our optional statusline hook.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -28,11 +29,17 @@ from .config import DATA_DIR, find_claude_cmd, load_config
 from .credentials import load_creds
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+
+# Suppress the cmd console window pythonw spawns when launching claude.cmd.
+_CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CACHE_PATH = DATA_DIR / "usage_cache.json"
 SNAPSHOT_PATH = DATA_DIR / "usage_snapshot.json"  # written by statusline hook
+BACKOFF_PATH = DATA_DIR / "usage_backoff.json"
 
 # When the usage API returns 429 we back off until this timestamp (5 minutes).
+# Also mirrored to BACKOFF_PATH so tray / CLI / watch share the same gate.
 _api_backoff_until: float = 0.0
+_BACKOFF_SEC = 300
 
 
 @dataclass
@@ -131,15 +138,21 @@ def _read_statusline_snapshot(max_age_sec: float = 600) -> UsageSnapshot | None:
 
 
 def _refresh_token_bg() -> None:
-    """Run `claude --version` in a daemon thread so the CLI renews the OAuth
-    token written to ~/.claude/.credentials.json.  Fire-and-forget: failures
-    are silently swallowed; the next scheduled fetch_usage() call will use
-    the new token once the subprocess completes."""
+    """Refresh OAuth in a daemon thread. Prefer the direct token endpoint;
+    fall back to spawning `claude --version` (rarely sufficient on recent
+    CLIs, but harmless)."""
     def _run() -> None:
+        try:
+            from .credentials import refresh_oauth_creds
+            refresh_oauth_creds()
+            return
+        except Exception:
+            pass
         try:
             import subprocess
             claude = find_claude_cmd(load_config())
-            subprocess.run([claude, "--version"], capture_output=True, timeout=30)
+            subprocess.run([claude, "--version"], capture_output=True, timeout=30,
+                           creationflags=_CREATE_NO_WINDOW)
         except Exception:
             pass
     threading.Thread(target=_run, daemon=True,
@@ -147,21 +160,29 @@ def _refresh_token_bg() -> None:
 
 
 def _refresh_token_sync(timeout: float = 20.0) -> bool:
-    """Run `claude --version` synchronously so the CLI rotates the OAuth
-    token *before* the caller hits the API. Used on user-initiated refreshes
-    (force=True) where blowing the API with an already-expired token gets us
-    nothing but a 401 — and on repeat clicks, a 429.
+    """Refresh OAuth synchronously before a user-initiated API call.
 
-    Returns True if the subprocess exited cleanly. Callers should re-read
-    load_creds() and check `expired` to know whether the rotation worked."""
+    Returns True if credentials are usable afterwards (either already fresh
+    or successfully rotated)."""
     try:
-        import subprocess
-        claude = find_claude_cmd(load_config())
-        r = subprocess.run([claude, "--version"],
-                           capture_output=True, timeout=timeout)
-        return r.returncode == 0
+        from .credentials import load_creds as _load, refresh_oauth_creds
+        creds = _load()
+        if not creds.expired:
+            return True
+        refresh_oauth_creds()
+        return not _load().expired
     except Exception:
-        return False
+        try:
+            import subprocess
+            claude = find_claude_cmd(load_config())
+            r = subprocess.run([claude, "--version"],
+                               capture_output=True, timeout=timeout,
+                               creationflags=_CREATE_NO_WINDOW)
+            if r.returncode != 0:
+                return False
+            return not load_creds().expired
+        except Exception:
+            return False
 
 
 def _explain_fetch_error(e: Exception) -> str:
@@ -178,6 +199,74 @@ def _explain_fetch_error(e: Exception) -> str:
     return f"网络错误：{reason}"
 
 
+def _load_backoff() -> float:
+    """In-memory first, then the on-disk stamp shared across processes."""
+    global _api_backoff_until
+    now = time.time()
+    if _api_backoff_until > now:
+        return _api_backoff_until
+    try:
+        data = json.loads(BACKOFF_PATH.read_text(encoding="utf-8"))
+        until = float(data.get("until", 0))
+        if until > now:
+            _api_backoff_until = until
+            return until
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return 0.0
+
+
+def _set_backoff(seconds: float = _BACKOFF_SEC) -> float:
+    global _api_backoff_until
+    until = time.time() + seconds
+    _api_backoff_until = until
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        BACKOFF_PATH.write_text(
+            json.dumps({"until": until}), encoding="utf-8")
+    except OSError:
+        pass
+    return until
+
+
+def _clear_backoff() -> None:
+    global _api_backoff_until
+    _api_backoff_until = 0.0
+    try:
+        BACKOFF_PATH.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _ensure_fresh_creds(*, sync: bool):
+    """Load creds; if expired, optionally rotate via OAuth refresh first."""
+    creds = load_creds()
+    if not creds.expired:
+        return creds
+    if sync:
+        _refresh_token_sync()
+        try:
+            creds = load_creds()
+        except (OSError, KeyError, ValueError):
+            pass
+    else:
+        _refresh_token_bg()
+    return creds
+
+
+def _http_get_usage(access_token: str) -> dict:
+    req = urllib.request.Request(
+        USAGE_URL,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "anthropic-beta": "oauth-2025-04-20",
+            "User-Agent": "claude-nightshift",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.load(resp)
+
+
 def fetch_usage(force: bool = False, ttl: float | None = None) -> UsageSnapshot:
     """Fetch quota, preferring fresh cache, then the API, then fallbacks.
 
@@ -186,7 +275,6 @@ def fetch_usage(force: bool = False, ttl: float | None = None) -> UsageSnapshot:
     When force=False we degrade gracefully through stale cache and the
     statusline snapshot before raising.
     """
-    global _api_backoff_until
     cfg = load_config()
     ttl = ttl if ttl is not None else cfg["quota"]["cache_ttl_sec"]
 
@@ -207,68 +295,76 @@ def fetch_usage(force: bool = False, ttl: float | None = None) -> UsageSnapshot:
             return snap
         return None
 
-    # Honor the 429 back-off in both modes. Without this, a user spamming
-    # "立即刷新" with force=True hammers the API and keeps the back-off alive
-    # indefinitely.
-    if time.time() < _api_backoff_until:
-        secs = int(_api_backoff_until - time.time())
+    def _fail_or_stale(reason: str) -> UsageSnapshot:
         if force:
-            raise RuntimeError(
-                f"API 限流退避中（HTTP 429），{secs} 秒后再试")
-        stale = _stale_with_reason("被限流（HTTP 429），暂缓轮询")
+            raise RuntimeError(reason)
+        stale = _stale_with_reason(reason)
         if stale:
             return stale
+        raise RuntimeError(reason)
 
-    creds = load_creds()
+    # Honor the 429 back-off in both modes. Without this, a user spamming
+    # "立即刷新" with force=True hammers the API and keeps the back-off alive
+    # indefinitely. Also stop falling through to the API when there is no
+    # stale cache — that was re-triggering 429s and making the app unusable.
+    backoff_until = _load_backoff()
+    if time.time() < backoff_until:
+        secs = max(1, int(backoff_until - time.time()))
+        return _fail_or_stale(f"API 限流退避中（HTTP 429），{secs} 秒后再试")
+
+    try:
+        creds = load_creds()
+    except (OSError, KeyError, ValueError) as e:
+        return _fail_or_stale(
+            f"读不到 Claude OAuth 凭据（{e}）— 请先在终端运行 `claude` 登录")
+
     if creds.expired:
         if force:
             # User-initiated refresh: rotate the token synchronously so the
             # API call below actually has a fresh one. Otherwise force=True
             # just guarantees a 401 → triggers 429 → "刷新失败".
-            _refresh_token_sync()
-            try:
-                creds = load_creds()
-            except (OSError, KeyError, ValueError):
-                pass
+            creds = _ensure_fresh_creds(sync=True)
             if creds.expired:
-                raise RuntimeError(
-                    "token 已过期，且本地 `claude --version` 刷新失败 — "
-                    "请手动在终端跑一次任意 claude 命令后再点刷新")
+                return _fail_or_stale(
+                    "token 已过期，且自动刷新失败 — "
+                    "请在终端运行 `claude auth login` 重新登录后再点刷新")
         else:
             stale = _stale_with_reason("token 已过期，正在后台刷新")
             if stale:
                 _refresh_token_bg()
                 return stale
-            # No stale data at all: fall through and attempt the API call so we
-            # at least get a proper error and trigger the refresh path below.
+            # No stale data: rotate sync so the API call below has a chance.
+            creds = _ensure_fresh_creds(sync=True)
+            if creds.expired:
+                return _fail_or_stale(
+                    "token 已过期，且自动刷新失败 — "
+                    "请在终端运行 `claude auth login` 后重试")
 
-    req = urllib.request.Request(
-        USAGE_URL,
-        headers={
-            "Authorization": f"Bearer {creds.access_token}",
-            "anthropic-beta": "oauth-2025-04-20",
-            "User-Agent": "claude-nightshift",
-        },
-    )
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = json.load(resp)
+        raw = _http_get_usage(creds.access_token)
         _write_cache(raw)
+        _clear_backoff()
         return parse_usage(raw)
     except (urllib.error.URLError, urllib.error.HTTPError, OSError,
             json.JSONDecodeError) as e:
-        if isinstance(e, urllib.error.HTTPError):
-            if e.code == 429:
-                _api_backoff_until = time.time() + 300  # 5-minute back-off
-            elif e.code == 401:
+        # One sync retry on 401: local expiresAt can lag behind the server.
+        if isinstance(e, urllib.error.HTTPError) and e.code == 401:
+            if _refresh_token_sync():
+                try:
+                    creds = load_creds()
+                    raw = _http_get_usage(creds.access_token)
+                    _write_cache(raw)
+                    _clear_backoff()
+                    return parse_usage(raw)
+                except (urllib.error.URLError, urllib.error.HTTPError, OSError,
+                        json.JSONDecodeError, KeyError, ValueError):
+                    pass
+            else:
                 _refresh_token_bg()
-        if force:
-            raise RuntimeError(_explain_fetch_error(e)) from e
+        if isinstance(e, urllib.error.HTTPError) and e.code == 429:
+            _set_backoff()
         reason = _explain_fetch_error(e)
-        stale = _stale_with_reason(reason)
-        if stale:
-            return stale
-        raise RuntimeError(f"usage endpoint unreachable and no cache: {e}") from e
+        return _fail_or_stale(reason)
 
 
 def weekly_projection(s: UsageSnapshot,
@@ -338,7 +434,7 @@ def format_snapshot(s: UsageSnapshot) -> str:
                 if load_creds().expired:
                     lines.append(
                         "  warning: OAuth token expired, live data unavailable - "
-                        "any 'claude' command (e.g. nightshift warmup) refreshes it."
+                        "Sleep Well will auto-refresh, or run `claude auth login`."
                     )
             except (OSError, KeyError, ValueError):
                 pass

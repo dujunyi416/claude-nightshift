@@ -661,9 +661,21 @@ class App:
         from .runner import WATCH_PID_PATH
         try:
             pid = int(WATCH_PID_PATH.read_text(encoding="utf-8").strip())
-            os.kill(pid, 15)  # SIGTERM
         except (OSError, ValueError):
-            pass
+            pid = None
+        if pid and self._pid_alive(pid):
+            try:
+                if sys.platform == "win32":
+                    # Prefer taskkill so child console processes die with watch.
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/T", "/F"],
+                        capture_output=True, timeout=10,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                else:
+                    os.kill(pid, 15)  # SIGTERM
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         WATCH_PID_PATH.unlink(missing_ok=True)
 
     def toggle_watch(self) -> dict:
@@ -751,10 +763,6 @@ def run_gui(open_browser: bool = True) -> None:
         threading.Thread(target=app.toggle_watch, daemon=True).start()
 
     if HAS_TRAY:
-        def _watch_running() -> bool:
-            return (app.watch_proc is not None
-                    and app.watch_proc.poll() is None)
-
         menu = pystray.Menu(
             pystray.MenuItem("打开面板", lambda: webbrowser.open(url),
                              default=True),
@@ -765,7 +773,7 @@ def run_gui(open_browser: bool = True) -> None:
                 daemon=True).start()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("监听任务队列", lambda: app.toggle_watch(),
-                             checked=lambda item: _watch_running()),
+                             checked=lambda item: app._watch_running()),
             pystray.MenuItem(
                 "开机自启",
                 lambda: app.set_autostart(not STARTUP_LNK.exists()),

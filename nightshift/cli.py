@@ -18,6 +18,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         usage = fetch_usage(force=args.fresh)
     except RuntimeError as e:
         print(f"error: {e}")
+        print("hint: 先运行 `claude auth login`；若提示限流请等几分钟再试。")
         return 1
     print(format_snapshot(usage))
     if args.json:
