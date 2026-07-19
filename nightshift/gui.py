@@ -35,10 +35,28 @@ except ImportError:
     HAS_TRAY = False
 
 REFRESH_SEC = 60
-STARTUP_LNK = (
-    Path.home() / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs"
-    / "Startup/ClaudeNightshift.lnk"
-)
+
+
+def _startup_lnk() -> Path:
+    """Resolve the real Startup folder (OneDrive-redirected on many Win installs)."""
+    if os.name != "nt":
+        return Path("/dev/null")
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "[Environment]::GetFolderPath('Startup')"],
+            capture_output=True, text=True, timeout=15, creationflags=flags,
+        )
+        lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
+        if lines:
+            return Path(lines[-1]) / "ClaudeNightshift.lnk"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return (
+        Path.home() / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs"
+        / "Startup/ClaudeNightshift.lnk"
+    )
 
 
 def install_launcher() -> tuple[bool, str]:
@@ -235,11 +253,8 @@ class App:
             ],
             "running": self._running_view(),
             "runner_tail": self._runner_tail(),
-            "watch": {"running": running,
-                      "pid": (self.watch_proc.pid
-                              if self.watch_proc and self.watch_proc.poll() is None
-                              else None)},
-            "autostart": STARTUP_LNK.exists(),
+            "watch": {"running": running, "pid": self._watch_pid()},
+            "autostart": _startup_lnk().exists(),
             "data_dir": str(DATA_DIR),
             "home": str(Path.home()),
         }
@@ -291,8 +306,13 @@ class App:
         from .warmup import warmup
 
         ok = warmup()
-        self.refresh_usage(force=True)
-        return {"ok": ok}
+        refresh = self.refresh_usage(force=True)
+        return {
+            "ok": ok,
+            "message": "预热成功" if ok else "预热失败（见 warmup.log）",
+            "refresh_ok": refresh.get("ok", False),
+            "refresh_message": refresh.get("message", ""),
+        }
 
     # ----- sessions -----
 
@@ -476,6 +496,16 @@ class App:
         except (OSError, ValueError):
             return False
 
+    def _watch_pid(self) -> int | None:
+        if self.watch_proc is not None and self.watch_proc.poll() is None:
+            return self.watch_proc.pid
+        from .runner import WATCH_PID_PATH
+        try:
+            pid = int(WATCH_PID_PATH.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return None
+        return pid if self._pid_alive(pid) else None
+
     def running_state(self) -> dict:
         """Lightweight endpoint for the 3-second monitor poll."""
         return {"running": self._running_view(),
@@ -483,10 +513,19 @@ class App:
                 "watch_on": self._watch_running()}
 
     def _running_view(self) -> dict | None:
-        from .jobs import get_running
+        from .jobs import clear_running, get_running
 
         r = get_running()
         if not r:
+            return None
+        # Stale marker from a crashed runner: drop it after timeout + buffer.
+        try:
+            max_min = int(load_config()["runner"].get("job_timeout_min", 240)) + 30
+        except (KeyError, TypeError, ValueError):
+            max_min = 270
+        started = r.get("started_at") or 0
+        if started and (time.time() - started) > max_min * 60:
+            clear_running()
             return None
         return {
             "prompt": (r.get("prompt") or "").replace("\n", " ")[:90],
@@ -661,9 +700,21 @@ class App:
         from .runner import WATCH_PID_PATH
         try:
             pid = int(WATCH_PID_PATH.read_text(encoding="utf-8").strip())
-            os.kill(pid, 15)  # SIGTERM
         except (OSError, ValueError):
-            pass
+            pid = None
+        if pid and self._pid_alive(pid):
+            try:
+                if sys.platform == "win32":
+                    # Prefer taskkill so child console processes die with watch.
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/T", "/F"],
+                        capture_output=True, timeout=10,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                else:
+                    os.kill(pid, 15)  # SIGTERM
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         WATCH_PID_PATH.unlink(missing_ok=True)
 
     def toggle_watch(self) -> dict:
@@ -684,12 +735,13 @@ class App:
     # ----- autostart -----
 
     def set_autostart(self, enabled: bool) -> dict:
+        lnk = _startup_lnk()
         if enabled:
             pythonw = Path(sys.executable).with_name("pythonw.exe")
             exe = pythonw if pythonw.exists() else Path(sys.executable)
             ps = (
                 "$ws = New-Object -ComObject WScript.Shell;"
-                f"$l = $ws.CreateShortcut('{STARTUP_LNK}');"
+                f"$l = $ws.CreateShortcut('{lnk}');"
                 f"$l.TargetPath = '{exe}';"
                 "$l.Arguments = '-m nightshift tray --no-open';"
                 f"$l.WorkingDirectory = "
@@ -700,7 +752,7 @@ class App:
                 ["powershell", "-NoProfile", "-Command", ps],
                 capture_output=True)
             return {"ok": r.returncode == 0}
-        STARTUP_LNK.unlink(missing_ok=True)
+        lnk.unlink(missing_ok=True)
         return {"ok": True}
 
     def create_shortcut(self) -> dict:
@@ -716,8 +768,7 @@ class App:
 
     def quit(self) -> None:
         self._stop.set()
-        if self.watch_proc is not None and self.watch_proc.poll() is None:
-            self.watch_proc.terminate()
+        self._kill_watch()
         if self.icon is not None:
             self.icon.stop()
 
@@ -751,10 +802,6 @@ def run_gui(open_browser: bool = True) -> None:
         threading.Thread(target=app.toggle_watch, daemon=True).start()
 
     if HAS_TRAY:
-        def _watch_running() -> bool:
-            return (app.watch_proc is not None
-                    and app.watch_proc.poll() is None)
-
         menu = pystray.Menu(
             pystray.MenuItem("打开面板", lambda: webbrowser.open(url),
                              default=True),
@@ -765,11 +812,11 @@ def run_gui(open_browser: bool = True) -> None:
                 daemon=True).start()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("监听任务队列", lambda: app.toggle_watch(),
-                             checked=lambda item: _watch_running()),
+                             checked=lambda item: app._watch_running()),
             pystray.MenuItem(
                 "开机自启",
-                lambda: app.set_autostart(not STARTUP_LNK.exists()),
-                checked=lambda item: STARTUP_LNK.exists()),
+                lambda: app.set_autostart(not _startup_lnk().exists()),
+                checked=lambda item: _startup_lnk().exists()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", lambda: app.quit()),
         )

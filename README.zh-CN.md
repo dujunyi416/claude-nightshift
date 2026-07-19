@@ -168,7 +168,7 @@ nightshift tray
 
 即可在终端里看到简洁状态行，同时每次更新都被捕获到 `~/.nightshift/usage_snapshot.json` 作为后备额度源。
 
-OAuth token 几小时过期一次，任何 `claude` 命令都会刷新它——warmup ping 顺便就干了这件事。nightshift 永远不写 Claude 的凭据文件。
+OAuth token 几小时过期一次。近期 Claude Code 在无交互子进程里经常不自动刷新，所以 Sleep Well 会在需要时用官方 OAuth client 自行换发 access token，并写回 `~/.claude/.credentials.json`（与 CLI 使用同一端点；refresh token 单次有效，写回时有文件锁）。若 refreshToken 已失效，请运行 `claude auth login`。
 
 ---
 
@@ -184,10 +184,11 @@ OAuth token 几小时过期一次，任何 `claude` 命令都会刷新它——w
   "runner":  { "start_when": "reset",  // 或 "now"
                "stop_utilization": 95, "job_timeout_min": 240,
                "permission_mode": "acceptEdits", "poll_interval_sec": 300 },
-  "resume":  { "enabled": true, "lookback_hours": 24,
+  "resume":  { "enabled": true, "lookback_hours": 48,
                "permission_mode": "acceptEdits", "max_sessions": 3,
                "prompt": "You were interrupted by the usage limit. Continue..." },
   "quota":   { "cache_ttl_sec": 60 },
+  "keepwarm": { "enabled": false, "start": "07:00", "end": "23:00" },
   "telegram": { "bot_token": "", "chat_id": "" }   // 或环境变量 NIGHTSHIFT_TG_TOKEN / _CHAT
 }
 ```

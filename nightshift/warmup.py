@@ -53,9 +53,11 @@ def warmup(force: bool = False) -> bool:
     cmd = [claude, "--model", wcfg["model"], "-p", wcfg["prompt"]]
     _log(f"pinging: {' '.join(cmd[1:])}")
     try:
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=180,
             encoding="utf-8", errors="replace",
+            creationflags=flags,
         )
     except subprocess.TimeoutExpired:
         _log("ping timed out after 180s")

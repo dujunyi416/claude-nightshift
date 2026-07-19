@@ -4,6 +4,7 @@ import unittest
 import urllib.error
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("NIGHTSHIFT_HOME", tempfile.mkdtemp(prefix="ns_test_"))
@@ -71,14 +72,27 @@ class TestFetchUsageForceRaises(unittest.TestCase):
     """force=True must surface API failures instead of silently returning
     stale data — that masked the bug where the panel was 'stuck at 38%'."""
 
-    def _fake_creds(self):
-        return OAuthCreds(access_token="x", expires_at_ms=10**13,
+    def setUp(self):
+        # Isolate global / on-disk backoff between cases. Without this, a
+        # prior 429 test poisons later cases (seen as "限流退避中 …").
+        quota._clear_backoff()
+        for p in (quota.CACHE_PATH, quota.SNAPSHOT_PATH, quota.BACKOFF_PATH):
+            Path(p).unlink(missing_ok=True)
+
+    def tearDown(self):
+        quota._clear_backoff()
+
+    def _fake_creds(self, expired: bool = False):
+        exp = 0 if expired else 10**13
+        return OAuthCreds(access_token="x", expires_at_ms=exp,
                           subscription_type="pro", rate_limit_tier="standard")
 
     def test_force_raises_on_401_with_token_message(self):
         http_err = urllib.error.HTTPError(
             quota.USAGE_URL, 401, "Unauthorized", {}, BytesIO(b""))
         with patch.object(quota, "load_creds", return_value=self._fake_creds()), \
+             patch.object(quota, "_refresh_token_sync", return_value=False), \
+             patch.object(quota, "_refresh_token_bg"), \
              patch("urllib.request.urlopen", side_effect=http_err):
             with self.assertRaises(RuntimeError) as cm:
                 quota.fetch_usage(force=True)
@@ -93,6 +107,13 @@ class TestFetchUsageForceRaises(unittest.TestCase):
             with self.assertRaises(RuntimeError) as cm:
                 quota.fetch_usage(force=True)
             self.assertIn("429", str(cm.exception))
+        # Backoff must be sticky — a second force call must NOT hit the API.
+        with patch.object(quota, "load_creds", return_value=self._fake_creds()), \
+             patch("urllib.request.urlopen") as urlopen:
+            with self.assertRaises(RuntimeError) as cm:
+                quota.fetch_usage(force=True)
+            self.assertIn("退避", str(cm.exception))
+            urlopen.assert_not_called()
 
     def test_force_raises_on_network_error(self):
         with patch.object(quota, "load_creds", return_value=self._fake_creds()), \
@@ -101,6 +122,53 @@ class TestFetchUsageForceRaises(unittest.TestCase):
             with self.assertRaises(RuntimeError) as cm:
                 quota.fetch_usage(force=True)
             self.assertIn("网络", str(cm.exception))
+
+    def test_backoff_without_cache_does_not_hit_api(self):
+        quota._set_backoff(120)
+        with patch.object(quota, "load_creds", return_value=self._fake_creds()), \
+             patch("urllib.request.urlopen") as urlopen:
+            with self.assertRaises(RuntimeError) as cm:
+                quota.fetch_usage(force=False)
+            self.assertIn("退避", str(cm.exception))
+            urlopen.assert_not_called()
+
+    def test_401_retries_after_sync_refresh(self):
+        http_err = urllib.error.HTTPError(
+            quota.USAGE_URL, 401, "Unauthorized", {}, BytesIO(b""))
+        calls = {"n": 0}
+
+        def _get(token):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise http_err
+            return SAMPLE
+
+        fresh = self._fake_creds(expired=False)
+        with patch.object(quota, "load_creds", return_value=fresh), \
+             patch.object(quota, "_refresh_token_sync", return_value=True), \
+             patch.object(quota, "_http_get_usage", side_effect=_get), \
+             patch.object(quota, "_write_cache"):
+            snap = quota.fetch_usage(force=True)
+        self.assertEqual(snap.five_hour.utilization, 59.0)
+        self.assertEqual(calls["n"], 2)
+
+    def test_expired_creds_force_refreshes_then_fetches(self):
+        expired = self._fake_creds(expired=True)
+        fresh = self._fake_creds(expired=False)
+        loads = {"n": 0}
+
+        def load_side():
+            loads["n"] += 1
+            # fetch_usage + _ensure_fresh_creds each load once before refresh
+            return expired if loads["n"] <= 2 else fresh
+
+        with patch.object(quota, "load_creds", side_effect=load_side), \
+             patch.object(quota, "_refresh_token_sync", return_value=True) as sync, \
+             patch.object(quota, "_http_get_usage", return_value=SAMPLE), \
+             patch.object(quota, "_write_cache"):
+            snap = quota.fetch_usage(force=True)
+        sync.assert_called()
+        self.assertEqual(snap.five_hour.utilization, 59.0)
 
 
 if __name__ == "__main__":

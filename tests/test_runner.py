@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("NIGHTSHIFT_HOME", tempfile.mkdtemp(prefix="ns_test_"))
 
@@ -50,6 +51,20 @@ class TestBatch(unittest.TestCase):
         self.assertIn("2 个任务", text)
         self.assertIn("1) first", text)
         self.assertIn("2) second", text)
+
+
+class TestWatchSingleInstance(unittest.TestCase):
+    def test_watch_exits_when_another_pid_alive(self):
+        from nightshift.runner import WATCH_PID_PATH
+
+        WATCH_PID_PATH.parent.mkdir(parents=True, exist_ok=True)
+        WATCH_PID_PATH.write_text("12345", encoding="utf-8")
+        with patch.object(runner, "_pid_alive", return_value=True), \
+             patch.object(runner, "_log"):
+            runner.watch(poll_sec=1)
+        # PID file left for the living owner
+        self.assertEqual(WATCH_PID_PATH.read_text(encoding="utf-8").strip(),
+                         "12345")
 
 
 if __name__ == "__main__":

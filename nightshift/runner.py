@@ -31,7 +31,10 @@ _STREAM_KEEP = 20  # lines to keep in the rolling tail
 
 # Substrings that indicate claude aborted due to the rate limit, in which
 # case the job should be re-queued instead of marked failed.
-LIMIT_MARKERS = ("usage limit", "rate limit", "limit reached", "limit will reset")
+LIMIT_MARKERS = (
+    "usage limit", "rate limit", "limit reached", "limit will reset",
+    "使用上限", "用量上限", "额度已用完", "已达到使用限制",
+)
 
 
 def _fmt_tool(name: str, inp: dict) -> str:
@@ -85,8 +88,36 @@ def _append_stream_tail(line: str) -> None:
     except OSError:
         existing = []
     existing.append(summary)
-    STREAM_TAIL_PATH.write_text(
-        "\n".join(existing[-_STREAM_KEEP:]) + "\n", encoding="utf-8")
+    try:
+        STREAM_TAIL_PATH.write_text(
+            "\n".join(existing[-_STREAM_KEEP:]) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _pid_alive(pid: int) -> bool:
+    """True if *pid* is still running (no signal sent on Windows)."""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        h = ctypes.windll.kernel32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not h:
+            return False
+        code = ctypes.c_ulong(0)
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return code.value == STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def _log(msg: str) -> None:
@@ -182,34 +213,57 @@ def _execute(job: Job, cfg: dict) -> tuple[bool, bool, str]:
         return False, False, f"LAUNCH ERROR: {e}"
 
     stderr_buf: list[str] = []
+    stdout_buf: list[str] = []
 
     def _drain_stderr() -> None:
-        for ln in proc.stderr:
-            stderr_buf.append(ln)
+        try:
+            for ln in proc.stderr:
+                stderr_buf.append(ln)
+        except OSError:
+            pass
+
+    def _drain_stdout() -> None:
+        try:
+            for raw in proc.stdout:
+                stdout_buf.append(raw)
+                try:
+                    _append_stream_tail(raw.rstrip())
+                except Exception:
+                    pass
+        except OSError:
+            pass
 
     threading.Thread(target=_drain_stderr, daemon=True).start()
+    threading.Thread(target=_drain_stdout, daemon=True).start()
 
-    stdout_buf: list[str] = []
+    # Wall-clock timeout even when Claude produces no stdout (a hung pipe
+    # used to block forever because the timeout lived inside the read loop).
     timed_out = False
-    try:
-        for raw in proc.stdout:
-            stdout_buf.append(raw)
-            _append_stream_tail(raw.rstrip())
-            if time.time() - start > timeout:
+    deadline = start + timeout
+    while proc.poll() is None:
+        if time.time() >= deadline:
+            timed_out = True
+            try:
                 proc.kill()
-                timed_out = True
-                break
-        proc.stdout.close()
-    except OSError:
-        pass
+            except OSError:
+                pass
+            break
+        time.sleep(min(1.0, max(0.05, deadline - time.time())))
 
     if timed_out:
+        try:
+            proc.wait(timeout=5)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
         return False, False, f"TIMEOUT after {timeout / 60:.0f} minutes"
 
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        try:
+            proc.kill()
+        except OSError:
+            pass
 
     stdout_text = "".join(stdout_buf)
     stderr_text = "".join(stderr_buf)
@@ -298,9 +352,11 @@ def run_queue(when: str = "", once: bool = False) -> int:
         set_running(run_job)
         notify(f"🟢 开始{attempt_label}: {label}（{short_dir(head.cwd)}）")
         start = time.time()
-        success, hit_limit, output = _execute(run_job, cfg)
+        try:
+            success, hit_limit, output = _execute(run_job, cfg)
+        finally:
+            clear_running()
         mins = (time.time() - start) / 60
-        clear_running()
 
         if hit_limit:
             _log(f"job {head.id}: hit the rate limit - re-queueing.")
@@ -372,10 +428,20 @@ def watch(poll_sec: float = 0) -> None:
     poll_sec = poll_sec or rcfg["poll_interval_sec"]
     stop_util = rcfg["stop_utilization"]
     resume_cfg = cfg["resume"]
-    start_polling()  # two-way telegram control, no-op if unconfigured
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # Single-instance: a second watch (tray + CLI, or double-click) would
+    # overwrite the PID file and could run the same queue jobs twice.
+    try:
+        old_pid = int(WATCH_PID_PATH.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        old_pid = 0
+    if old_pid and old_pid != os.getpid() and _pid_alive(old_pid):
+        _log(f"watch already running (PID {old_pid}); exiting this instance")
+        return
     WATCH_PID_PATH.write_text(str(os.getpid()), encoding="utf-8")
+
+    start_polling()  # two-way telegram control, no-op if unconfigured
 
     last_keepwarm = 0.0
     cycle = 0
