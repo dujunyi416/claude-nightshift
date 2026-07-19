@@ -248,7 +248,7 @@ def requeue_failed(job_id: str) -> "Job | None":
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    return new_job(
+    job = new_job(
         prompt=data.get("prompt", ""),
         cwd=data.get("cwd", ""),
         model=data.get("model", ""),
@@ -258,6 +258,12 @@ def requeue_failed(job_id: str) -> "Job | None":
         session_id=data.get("session_id", ""),
         add_dirs=data.get("add_dirs", []),
     )
+    # Keep the log for history, but stop listing this as an active failure.
+    try:
+        p.rename(p.with_suffix(".json.requeued"))
+    except OSError:
+        pass
+    return job
 
 
 def format_jobs(jobs: list[Job]) -> str:

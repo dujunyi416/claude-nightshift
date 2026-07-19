@@ -184,10 +184,11 @@ OAuth token 几小时过期一次。近期 Claude Code 在无交互子进程里�
   "runner":  { "start_when": "reset",  // 或 "now"
                "stop_utilization": 95, "job_timeout_min": 240,
                "permission_mode": "acceptEdits", "poll_interval_sec": 300 },
-  "resume":  { "enabled": true, "lookback_hours": 24,
+  "resume":  { "enabled": true, "lookback_hours": 48,
                "permission_mode": "acceptEdits", "max_sessions": 3,
                "prompt": "You were interrupted by the usage limit. Continue..." },
   "quota":   { "cache_ttl_sec": 60 },
+  "keepwarm": { "enabled": false, "start": "07:00", "end": "23:00" },
   "telegram": { "bot_token": "", "chat_id": "" }   // 或环境变量 NIGHTSHIFT_TG_TOKEN / _CHAT
 }
 ```

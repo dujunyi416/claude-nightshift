@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -50,7 +51,8 @@ RESUME_LOG = DATA_DIR / "logs" / "resume.log"
 # Substrings (lowercased) that mark a limit interruption, as opposed to
 # other API errors (overloaded, billing, ...) we should not blindly retry.
 LIMIT_TEXTS = ("hit your session limit", "usage limit", "rate limit",
-               "limit reached", "hit your limit", "weekly limit")
+               "limit reached", "hit your limit", "weekly limit",
+               "使用上限", "用量上限", "额度已用完", "已达到使用限制")
 
 TAIL_BYTES = 64 * 1024
 
@@ -325,10 +327,12 @@ def resume_session(s: InterruptedSession, cfg: dict | None = None,
     _save_state(state)
 
     timeout = cfg["runner"]["job_timeout_min"] * 60
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
         result = subprocess.run(
             cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
             encoding="utf-8", errors="replace",
+            creationflags=flags,
         )
     except subprocess.TimeoutExpired:
         _log(f"  resume timed out after {timeout / 60:.0f} min")

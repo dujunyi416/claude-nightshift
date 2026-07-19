@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 import urllib.error
 from io import BytesIO
@@ -76,6 +77,22 @@ class TestRefreshOauth(unittest.TestCase):
             with self.assertRaises(RuntimeError) as cm:
                 creds.refresh_oauth_creds(self.path)
         self.assertIn("login", str(cm.exception).lower())
+
+    def test_skips_refresh_when_another_process_already_refreshed(self):
+        # Still valid for >60s → refresh should no-op without hitting network.
+        future = int(time.time() * 1000) + 120_000
+        self._write(expires_at=future)
+        with patch("urllib.request.urlopen") as urlopen:
+            out = creds.refresh_oauth_creds(self.path)
+        urlopen.assert_not_called()
+        self.assertEqual(out.access_token, "at-old")
+
+    def test_lock_timeout_raises(self):
+        self._write(expires_at=0)
+        with patch.object(creds, "_acquire_lock", return_value=False):
+            with self.assertRaises(RuntimeError) as cm:
+                creds.refresh_oauth_creds(self.path)
+        self.assertIn("占用", str(cm.exception))
 
 
 if __name__ == "__main__":

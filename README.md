@@ -159,10 +159,11 @@ The OAuth access token expires every few hours. Recent Claude Code builds often 
   "runner":  { "start_when": "reset",  // or "now"
                "stop_utilization": 95, "job_timeout_min": 240,
                "permission_mode": "acceptEdits", "poll_interval_sec": 300 },
-  "resume":  { "enabled": true, "lookback_hours": 24,
+  "resume":  { "enabled": true, "lookback_hours": 48,
                "permission_mode": "acceptEdits", "max_sessions": 3,
                "prompt": "You were interrupted by the usage limit. Continue..." },
   "quota":   { "cache_ttl_sec": 60 },
+  "keepwarm": { "enabled": false, "start": "07:00", "end": "23:00" },
   "telegram": { "bot_token": "", "chat_id": "" }   // or env NIGHTSHIFT_TG_TOKEN / _CHAT
 }
 ```

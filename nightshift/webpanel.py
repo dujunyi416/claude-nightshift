@@ -145,7 +145,8 @@ PAGE = """<!doctype html>
   <div class="bar"><div id="b7" style="width:0%;background:#2e9e4f"></div></div>
   <div class="muted" id="weekly"></div>
   <div class="row"><button class="gray" id="rbtn" onclick="doRefresh()">立即刷新</button>
-  <button class="gray" onclick="act('/api/warmup_now')">立即预热窗口</button></div>
+  <button class="gray" id="wubtn" onclick="doWarmupNow()">立即预热窗口</button>
+  <span class="muted" id="wumsg"></span></div>
 </div>
 
 <div class="card span2"><h2>后台运行监控 — 队列在后台跑，这里看现在跑到哪</h2>
@@ -359,6 +360,19 @@ async function doRefresh() {
     btn.disabled = false; btn.textContent = '立即刷新';
   }
 }
+async function doWarmupNow() {
+  const btn = $('wubtn');
+  btn.disabled = true; btn.textContent = '预热中…';
+  $('wumsg').textContent = '';
+  try {
+    const r = await post('/api/warmup_now');
+    await refresh();
+    $('wumsg').textContent = r.message || (r.ok ? '预热成功' : '预热失败');
+    $('wumsg').style.color = r.ok ? '#30d158' : '#ff453a';
+  } finally {
+    btn.disabled = false; btn.textContent = '立即预热窗口';
+  }
+}
 async function refresh() {
   const s = await (await fetch('/api/state')).json();
   if (s.usage) {
@@ -370,12 +384,12 @@ async function refresh() {
       $('src').textContent += ' · ⚠ ' + staleReason;
       $('src').style.color = '#ffd60a';
     } else if (s.usage.token_expired && (s.usage.source || '').includes('stale')) {
-      $('src').textContent += ' · ⚠ token 已过期，跑任意 claude 命令可刷新';
+      $('src').textContent += ' · ⚠ token 已过期，点「立即刷新」自动换发；失败则运行 claude auth login';
       $('src').style.color = '#ffd60a';
     } else {
       $('src').style.color = '';
     }
-  } else { $('src').textContent = '额度获取失败（token 过期？任何 claude 命令可刷新）'; }
+  } else { $('src').textContent = '额度获取失败 — 点「立即刷新」或运行 claude auth login'; }
   if (s.weekly) {
     const w = s.weekly;
     $('weekly').textContent = !w.reliable

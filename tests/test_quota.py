@@ -152,6 +152,24 @@ class TestFetchUsageForceRaises(unittest.TestCase):
         self.assertEqual(snap.five_hour.utilization, 59.0)
         self.assertEqual(calls["n"], 2)
 
+    def test_expired_creds_force_refreshes_then_fetches(self):
+        expired = self._fake_creds(expired=True)
+        fresh = self._fake_creds(expired=False)
+        loads = {"n": 0}
+
+        def load_side():
+            loads["n"] += 1
+            # fetch_usage + _ensure_fresh_creds each load once before refresh
+            return expired if loads["n"] <= 2 else fresh
+
+        with patch.object(quota, "load_creds", side_effect=load_side), \
+             patch.object(quota, "_refresh_token_sync", return_value=True) as sync, \
+             patch.object(quota, "_http_get_usage", return_value=SAMPLE), \
+             patch.object(quota, "_write_cache"):
+            snap = quota.fetch_usage(force=True)
+        sync.assert_called()
+        self.assertEqual(snap.five_hour.utilization, 59.0)
+
 
 if __name__ == "__main__":
     unittest.main()

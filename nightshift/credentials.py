@@ -26,7 +26,7 @@ CREDENTIALS_LOCK = Path.home() / ".claude" / ".credentials.lock"
 OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
-_LOCK_STALE_SEC = 30
+_LOCK_STALE_SEC = 120
 
 
 @dataclass
@@ -61,7 +61,8 @@ def load_creds(path: Path | None = None) -> OAuthCreds:
 
 def _acquire_lock(timeout: float = 10.0) -> bool:
     """Best-effort exclusive lock so we don't race Claude Code on single-use
-    refresh tokens. Stale locks (crashed writers) are stolen after 30s."""
+    refresh tokens. Stale locks (crashed writers) are stolen after 120s
+    (must exceed the HTTP timeout so a slow refresh isn't interrupted)."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:

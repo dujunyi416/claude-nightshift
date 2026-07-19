@@ -49,11 +49,14 @@ def cmd_add(args: argparse.Namespace) -> int:
         priority=args.priority,
         timeout_min=args.timeout,
         session_id=args.resume_session,
+        add_dirs=list(args.add_dir or []),
     )
     print(f"queued job {job.id}")
     if job.session_id:
         print(f"  continues session: {job.session_id[:8]}")
     print(f"  cwd: {job.cwd}")
+    if job.add_dirs:
+        print(f"  add-dir: {', '.join(job.add_dirs)}")
     print("run the queue with:  nightshift run")
     return 0
 
@@ -250,6 +253,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--timeout", type=int, default=0, help="minutes (0=config)")
     sp.add_argument("--resume-session", default="", metavar="SESSION_ID",
                     help="continue an existing session instead of a new one")
+    sp.add_argument("--add-dir", action="append", default=[],
+                    help="extra directory Claude may read/write (repeatable)")
     sp.set_defaults(func=cmd_add)
 
     sp = sub.add_parser("sessions", help="list recent Claude Code sessions")
